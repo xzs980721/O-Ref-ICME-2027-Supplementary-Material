@@ -1,0 +1,465 @@
+\documentclass[10pt,letterpaper]{article}
+\usepackage[left=.58in,right=.58in,top=.46in,bottom=.46in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb,booktabs,tabularx,array,graphicx,needspace,url}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{1.7pt plus 0.4pt}\setlength{\emergencystretch}{1.5em}
+\renewcommand{\thesection}{S\arabic{section}}
+\renewcommand{\thetable}{S\arabic{table}}
+\renewcommand{\thefigure}{S\arabic{figure}}
+\newcommand{\stab}[2]{\refstepcounter{table}\label{#1}\par\vspace{2pt}\noindent\textbf{Table \thetable.} #2\par\vspace{1.5pt}}
+\newcommand{\readout}{\ensuremath{\mathrm{CELL}}}
+\title{\vspace{-2.0em}\normalsize\textbf{Supplementary Material for ``Towards Trustworthy Portrait Sharing: Proactive Watermarking for Self-Contained Facial Appearance Verification''}}
+\author{\normalsize Anonymous ICME Submission}
+\date{}
+\begin{document}
+\maketitle
+\vspace{-2.8em}
+
+\section{Encoding details, cohort glossary, and reference switching}
+Both stages use the fixed crops below on aligned $256\times256$ portraits. We mapped CelebA-HQ indices to original CelebA filenames and grouped images by the identity labels in \texttt{identity\_CelebA.txt}.
+
+\noindent\begin{minipage}[t]{.37\textwidth}
+\vspace{0pt}
+\stab{st:roi}{Fixed crop boxes $(x_0,y_0,x_1,y_1)$ on RGB256 (exclusive upper bounds).}
+{\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Region & Crop coordinates \\
+\midrule
+Eye cores & $(66,106,118,142)$, $(138,106,190,142)$\\
+Brows & $(63,88,122,110)$, $(134,88,193,110)$\\
+Nose & $(104,138,152,178)$\\
+Mouth & $(76,178,184,224)$\\
+\bottomrule
+\end{tabular}}
+\end{minipage}\hfill
+\begin{minipage}[t]{.61\textwidth}
+\vspace{0pt}
+\stab{st:glossary}{Identities, splits, and mean release PSNR across all cohorts.}
+{\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+Cohort & Identities, scope \& mean FaceSeal release PSNR\\
+\midrule
+36 types, zero padding & 1,505 train (44.35\,dB) / 112 CAL / 288 disjoint test IDs (44.29\,dB; 284 edits, 288 untouched, 2,016 benign).\\
+WAN direct & 200 visually approved unmasked full-image \texttt{wan2.7-image} edits across 32 types on the 288 test IDs.\\
+96-pair degradation & Balanced subset (32/organ) of the 288 test IDs with CRC-16 payloads (44.32\,dB) for main Table~5 / S9 / S10.\\
+Transfer-214 & 214 disjoint IDs (44.52\,dB; 214 edits, 214 untouched, 1,498 benign), CRC-16.\\
+Controls-432 & 432 disjoint negative-control IDs (44.49\,dB; 432 untouched, 3,024 benign), CRC-16.\\
+\bottomrule
+\end{tabularx}}
+\end{minipage}
+
+\begingroup\small \textbf{Features, organ projections, and quantization.}
+Each crop is bicubically resized to $256\times256$ and passed through four stages of a frozen Stable Diffusion VAE encoder. Concatenated channel-wise means, population standard deviations, and maxima produce 4,224 features per crop (16,896 for the four eye/brow crops). For each region, we compute absolute feature differences across training pairs, standardize them feature-wise, and fit a 128-D PCA basis $B_r^{\rm PCA}$. Single-image normalization applies $\Phi_r(I)=(((x-\mu)/\sigma)B_r^{\rm PCA})/s$ element-wise, where $\mu$ is the training-reference mean, $\sigma$ is the pair-difference scale (floored at $10^{-6}$), and $s$ is the projected absolute-difference standard deviation (floored at $10^{-4}$). Each $128\to64$ projection $P_r$ is initialized from the top 64 identity rows and trained for 260 Adam steps ($\mathrm{lr}=5\times10^{-3}$ for $P_r$, $10^{-2}$ for the auxiliary logistic classifier, weight decay $10^{-4}$, gradient norm clipped at 1) on standardized $|P_r(\Phi_r(I)-\Phi_r(Y))|$ with region-balanced BCE (0.5 target region, $1/6$ benign, $1/6$ each non-target region) plus $(0.01/64^2)\|P_rP_r^\top-I\|_F^2$. Each region's 64-D descriptor is standardized by $(\mu_r,d_r)$ and projected onto 20 principal axes $U_r\in\mathbb{R}^{20\times64}$. Uniform 16-level quantization ($L=16$) across each coordinate's training minimum--maximum range and 4-bit Gray coding yield 80 bits/region (240 semantic bits), with 16 zero bits for the main benchmark. For channel checks, we fill these bits with CRC-16-CCITT (polynomial \texttt{0x1021}, init \texttt{0xFFFF}). Frozen Video Seal (\texttt{y\_256b\_img.pth}) embeds the 256-bit packet at strength 0.20.
+
+\textbf{Primary head and calibration.}
+At verification, positive decoded logits map to 1, Gray-decoded bins recover $[\ell_r,h_r]$, and \readout{} forms $\delta_r=|d_r\odot(U_r^\top e_r)|\in\mathbb{R}^{64}$ (dropping the 44 trailing orthogonal axes) and $\delta=\mathrm{concat}(\delta_r)\in\mathbb{R}^{192}$. We extract all 1,505 watermarked untouched training releases (mean PSNR 44.35\,dB, 1,481/1,505 exact recovery of all 240 appearance bits) and train the primary $192\to32\to3$ SiLU head $C$ for 260 Adam steps ($\mathrm{lr}=3\times10^{-3}$, weight decay $10^{-4}$) using region-weighted BCE plus a weight-0.5 softplus tail penalty on the top 20\% scores across all seven benign transforms and the watermarked untouched stratum. For each organ we take the larger of the second-highest untouched score and the 14th-highest pooled benign score on CAL-112, yielding $\theta_r=(-1.8270,-1.3574,-2.3398)$. For the primary head, at most one untouched alarm per organ gives a calibration union bound of $3/112=2.68\%$. With these fixed cutoffs, the observed rates are 16/288 (5.56\%) on TEST-288 and 15/432 (3.47\%) on Controls-432. For $\max_r s_r$, the larger of the sixth-highest untouched and 40th-highest pooled benign scores gives $\theta_{\rm img}=-2.1189$. On 48 switch pairs (16/region), blind verification matches both histories in 44/48 cases (46/48 historical exact, 46/48 self-reference clear). All four feature-fixed cross-pairings agree in 44/48 cases. Re-embedding a self-reference over the historical release yields 0.009\% semantic BER, 47/48 packets passing the combined gate and 45/48 cleared queries (44.92\,dB).
+
+\textbf{Primary head recall.} Before abstention on the 187-identity subset of Transfer-214 (44.52\,dB):\par\vspace{-2pt}
+{\footnotesize\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Target recall (\%) & Single (/187) & Dual (/374) & Triple (/187)\\
+\midrule
+Eyes & 97.33 & 32.62 & 19.79\\
+Nose & 98.40 & 73.53 & 56.68\\
+Mouth & 97.86 & 80.75 & 63.10\\
+\bottomrule
+\end{tabular}\par}
+{\small \textbf{Proposal training.} Inside $H$ (6,275 parameters, same widths as $C$), inputs undergo fixed standardized $\log(1+\delta)$ preprocessing before the SiLU layers. We use AdamW for 300 steps (learning rate $0.003$, weight decay $0.001$). Single edits weight target and non-target losses by 2 and 6, compositions by 1.5 and 6, untouched controls by 1 and benign examples by 0.25. For each unwatermarked training edit, we pair its descriptor with the packet decoded from its watermarked source release $I_{\rm wm}$ and add the source embedding shift $z(I_{\rm wm})-z(I)$. We use this correction for signed-density training too. Pairs and triples take the maximum across donor magnitudes, retaining non-target donor responses in inactive regions. For each region we require a score above the 99.5th percentile of non-target single edits in five identity folds and a norm above the 99th percentile of untouched CAL residuals. We fit Gaussian densities on $x$ in (5) with 10\% diagonal shrinkage (diagonal floor 0.02).
+\par\textbf{Set selection (before abstention).}
+1. Form $B$ and the image flag $i$. Take the union $S$ of $B$ and candidates passing both tests. Suppress a lone candidate if $B$ is empty. Initialize $T=B$.\\
+2. For each $r\in S\setminus B$, choose anchor $u\in B$ with the greatest primary score margin, or, if $B=\emptyset$, $u\in S\setminus\{r\}$ with the greatest proposal margin. Evaluate (5) on $S$. Add $r$ to $T$ if it clears the set cutoff (2.5th percentile of the weakest addition on successful training-fold recoveries), except when $i=1$, $|B|=1$ and both conditional evidence and proposal surplus fall below their pooled fifth percentiles.\\
+3. If $i=1$, return $(1,T)$. Otherwise return $(1,T)$ only for $T\ne B$, $|T|\ge2$, $J(T)>0$ and $\forall r\in T,\exists u\in T\setminus\{r\}:D_{u,r}>0$. Else return $(0,B)$. \textbf{Proposal-only ablation ($C+H$).} Qualifying proposals expand detected images ($i=1$) without density tests.\par}
+\endgroup\par
+\subsection*{S1.1\quad Fitting the signed-residual verifier}
+\textbf{Training compositions.} The 1,505 FIT identities provide 3,386 single edits (1,160 eyes, 1,130 nose, 1,096 mouth). We apply the source embedding correction above. Within each of five identity folds, we draw one edit per region from identities with all three regions available (411 triplets overall). We also sample one donor per region with replacement within each fold (3,386 additional triplets, seed 20261220). Each triplet supplies each edit set once.
+
+For signed densities, each target receives its donor's full 20-D block. An inactive region takes the signed block with the largest norm among the selected donors, preserving spillover. In contrast, $H$ combines magnitude features by coordinatewise maxima. To model drift, we add a matched benign residual minus the untouched residual, scaled by a uniform draw in $[0.15,0.85]$ per transformation.
+\begin{center}\small\begin{tabular}{lrr}\toprule
+Distribution & Rows & Construction\\\midrule
+Eyes--nose, eyes--mouth, nose--mouth, all three & $4\times3,797$ & Within-fold compositions\\
+Unmasked singles $U$ & 3,386 & Full-image counterparts\\
+Drift-augmented singles $G$ & 23,702 & Seven variants per edit\\
+Total & 42,276 & 1,505 source identities\\
+\bottomrule\end{tabular}\end{center}
+
+\textbf{Density estimation.} For $x=\operatorname{asinh}(e/0.45)$ let $\mu_k,\Sigma_k$ denote the sample mean and unbiased sample covariance in class $k$. We store the mean, precision and log determinant:
+\[
+ \widetilde\Sigma_k=0.9\Sigma_k+0.1\operatorname{diag}(\max(\operatorname{diag}\Sigma_k,0.02)),\qquad
+ \ell_k(x)=-\tfrac12[(x-\mu_k)^\top\widetilde\Sigma_k^{-1}(x-\mu_k)+\log|\widetilde\Sigma_k|].
+\]
+Common constants cancel in Eq.~(5). We evaluate the equal mixture of $U,G$ by log-sum-exp. Each ordered pair $(u,r)$ uses 7,594 positives (the corresponding pair and all triples). Anchor-only negatives include controlled, unmasked and seven drift variants, giving 10,440, 10,170 and 9,864 rows per direction for eye, nose and mouth anchors. Each class uses identical rows for the 60-D joint and 40-D marginal fits, removing the candidate block in the latter. Six directions yield 24 fits in addition to the six densities above.
+
+\textbf{Calibration.} Fit densities on four folds and score the remaining identities, rotating over folds. Pool these held-out density scores across five frozen head seeds. For initially detected examples with incomplete $B$ and exactly correct $S$, record the minimum $L$ among additions. For each set, take the lower order statistic at the 2.5th percentile. Among passing additions on detected images with one primary, pool true anchor--candidate pairs to estimate the fifth percentiles of conditional support and proposal surplus. Refit densities on all FIT identities for inference.
+\begin{center}\small\begin{tabular}{lrrrr}\toprule
+Seed & Image & Eyes & Nose & Mouth\\\midrule
+20261119 & $-2.118856$ & $-1.827028$ & $-1.357427$ & $-2.339847$\\
+20261120 & $-2.048202$ & $-1.824348$ & $-0.632983$ & $-2.423712$\\
+20261121 & $-2.366629$ & $-1.813630$ & $-1.683536$ & $-2.366629$\\
+20261122 & $-2.029522$ & $-1.878572$ & $-1.977316$ & $-2.354032$\\
+20261123 & $-1.997704$ & $-1.792919$ & $-1.310881$ & $-2.322378$\\
+\bottomrule\end{tabular}\end{center}
+\begin{center}\small\begin{tabular}{lr}\toprule
+Shared cutoffs & Values (eyes, nose, mouth)\\\midrule
+Proposal scores & 0.761152, 0.915351, 1.011347\\
+Back-projected norms & 1.810124, 3.717679, 2.222941\\
+Set scores (EN, EM, NM, ENM)& $-7.318292,-2.419859,-0.412761,-1.082555$\\
+Conditional support, proposal surplus & $-2.339456, 1.489886$\\
+Mean absolute logit & 2.74712463 (0.5th percentile of 896 CAL queries)\\
+\bottomrule\end{tabular}\end{center}
+
+\textbf{Algorithm S1.} Decode once and compute $e,\delta,s,v$. Apply the set selection steps above. With $i$ the initial image flag and $T$ the surviving set, define
+\[
+ R=(T\ne B)\land(|T|\ge2)\land(J(T)>0)\land
+ [\forall r\in T,\ \exists u\in T\setminus\{r\}:D_{u,r}>0].
+\]
+Return $(1,T)$ if $i=1$ or $R$ holds, and $(0,B)$ otherwise. When enabled, the policy in S4 checks the packet before releasing this result.
+\clearpage
+\section{Edit audit, projections, baselines, and local perturbations}
+\textbf{Image construction.} Controlled edits blend the same edited pixels through the same soft region mask on each method's marked release. For simultaneous edits we take all 187 of 214 identities with edits available for all three regions. We retain the original target mask and derive additional masks from the source landmarks. At overlaps we average edit colors with weights proportional to mask opacity and blend once at the maximum opacity. This order-independent construction leaves the exterior unchanged. Each identity supplies seven edited subsets, one untouched release and seven benign variants (2,805 queries). Labels follow intended targets.
+\par\textbf{Edit sources.} We used OpenAI's built-in image editor in Codex\footnote{OpenAI, \url{https://developers.openai.com/api/docs/guides/image-generation/}. The receipts identify the tool but omit the model version.} for the 3,386 training edits, 112 calibration edits and 284 controlled test edits. For direct editing, Alibaba Cloud's \texttt{wan2.7-image}\footnote{\url{https://help.aliyun.com/zh/model-studio/image-model/}} processed each method's marked release without mask blending.
+\par\textbf{Edit quality audit.} A visual AI assistant reviewed source--query pairs without access to detector predictions. Of 284 controlled edits, it approved 244 (35 types), marked 27 uncertain and rejected 13. Main results use the planned targets for all 284. WAN review required a visible intended edit without material changes to other organs or global appearance. On the 244 visually approved composites (sharing the same untouched and benign controls), equal-supervision 3-organ BA4 / BA5 (Exact /244) is \textbf{97.89\%} / 97.20\% (\textbf{239/244}) for FaceSeal (44.29\,dB), 94.39\% / 95.23\% (228/244) for matched-PSNR WAM (44.06\,dB; FaceSeal leads by $+3.50$\,pp BA4, 16 vs.\ 5 discordant edits), 91.73\% / 93.25\% (221/244) for OmniGuard (48.49\,dB), and 97.20\% / \textbf{97.69\%} (237/244) for default WAM (37.64\,dB). Table~\ref{st:per_type} reports unified blind FaceSeal exact attribution across all 36 controlled types and 32 unmasked WAN direct types (200 visually approved outputs). On the full set, 17 edits favor FaceSeal and six favor matched WAM (two-sided exact McNemar $p=0.03469$). On the approved subset $p=0.02660$. Both comparisons favor FaceSeal for all five seeds, reaching $p<0.05$ only for the reported seed. These overlapping comparisons are unadjusted.
+
+\Needspace{14\baselineskip}
+\stab{st:per_type}{Per-edit-type exact 3-organ attribution for unified blind FaceSeal across all 36 controlled test types (278/284 total) and 32 unmasked full-image WAN direct types (147/200 total; \texttt{--} indicates types with zero approved direct outputs).}
+{\scriptsize\centering
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}lcc@{\hspace{7pt}}lcc@{\hspace{7pt}}lcc@{}}
+\toprule
+Eyes edit type & Ctrl & WAN & Nose edit type & Ctrl & WAN & Mouth edit type & Ctrl & WAN\\
+\midrule
+\texttt{bold\_blue\_eyeshadow} & 8/8 & 3/4 & \texttt{gold\_nostril\_hoop} & 8/8 & -- & \texttt{closed\_to\_teeth} & 8/8 & 5/8\\
+\texttt{both\_iris\_bright\_red} & 8/8 & 7/7 & \texttt{narrow\_bridge} & 8/8 & 3/8 & \texttt{corner\_up\_asymmetry} & 7/8 & 0/1\\
+\texttt{brow\_dark\_heavy\_str.} & 8/8 & 8/8 & \texttt{bridge\_rhinestones} & 8/8 & 0/1 & \texttt{cupid\_bow} & 7/8 & 3/5\\
+\texttt{eyes\_closed\_double} & 8/8 & 5/7 & \texttt{freckle\_cluster} & 8/8 & -- & \texttt{front\_tooth\_gap} & 8/8 & --\\
+\texttt{eyes\_rolled\_up} & 8/8 & 3/3 & \texttt{side\_large\_mole} & 7/8 & 5/6 & \texttt{lip\_color} & 8/8 & 3/5\\
+\texttt{iris\_heterochromia} & 8/8 & 7/7 & \texttt{tip\_deformation} & 8/8 & 0/3 & \texttt{long\_canines} & 7/7 & 3/5\\
+\texttt{long\_lashes} & 8/8 & 8/8 & \texttt{tip\_gold\_glitter} & 7/7 & 8/8 & \texttt{metal\_dental\_braces} & 8/8 & 5/8\\
+\texttt{outward\_strabismus} & 8/8 & -- & \texttt{tip\_star\_sticker} & 7/7 & 1/5 & \texttt{missing\_front\_tooth} & 8/8 & 7/8\\
+\texttt{unilateral\_iris\_color} & 8/8 & 1/1 & \texttt{red\_clown\_nose} & 8/8 & 4/5 & \texttt{gold\_front\_tooth} & 7/7 & 6/8\\
+\texttt{unilateral\_ptosis} & 7/8 & 5/7 & \texttt{silver\_nose\_stud} & 8/8 & 7/8 & \texttt{lower\_lip\_piercing} & 8/8 & 8/8\\
+\texttt{unilateral\_wink} & 7/8 & 5/8 & \texttt{upturned\_tip} & 8/8 & 4/8 & \texttt{pursed\_lips} & 7/8 & 4/8\\
+\texttt{white\_winged\_eyeliner} & 8/8 & 8/8 & \texttt{white\_bridge\_bandage} & 8/8 & 8/8 & \texttt{sausage\_lips} & 8/8 & 3/8\\
+\midrule
+\textbf{Eyes subtotal} & \textbf{94/96} & \textbf{60/68} & \textbf{Nose subtotal} & \textbf{93/94} & \textbf{40/60} & \textbf{Mouth subtotal} & \textbf{91/94} & \textbf{47/72}\\
+\bottomrule
+\end{tabular}\par}
+
+\textbf{Supervised $P_r$ vs.\ unsupervised PCA-64 on full 36-type TEST-288, and training-free baselines.}
+We compare projections with the primary head, CAL-112 thresholds and paired replay of observed bit errors. PCA-64 uses only clean training portraits. Across five seeds, supervision raises mean BA4 from $82.89\pm1.57\%$ to $97.75\pm0.30\%$. Our 240-bit Chroma-pHash combines 64 low-frequency luminance DCT bits and 16 quadrant chroma bits per region. Our regional dHash compares horizontally adjacent grayscale pixels (80 bits per region). Exact-packet BA4 is 72.37\% and 68.48\%, respectively. Regional $L_2$ thresholding gives 25.31\% blind BA4.
+
+\textbf{Local photometric and texture perturbations and unmasked editing.}
+Table~\ref{st:nonsem} evaluates all four equal-supervision methods across local JPEG92 (4:4:4, 39.07\,dB patch PSNR), four local gamma adjustments $x\mapsto x^\gamma$ with $\gamma\in\{0.95,0.90,0.80,0.65\}$ (never seen in training), local Gaussian blur ($r=1.0$), unseen local unsharp masking ($r=1.5$, 120\%), local SD-VAE autoencoding, and unmasked full-frame edits (39.3\,dB off-target PSNR, zero mask boundary).
+
+\Needspace{11\baselineskip}
+\stab{st:nonsem}{Clear rate (\%, zero organ alarms across 284 unedited portraits blended through the 284 soft organ masks) under local JPEG92, unseen local gamma/unsharp perturbations, blur, and SD-VAE round-trip, plus exact attribution on 284 unmasked full-frame edits.}
+{\scriptsize\centering
+\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}lrrrrrrrrrr@{}}
+\toprule
+ & JPEG92 & $\gamma\!=\!0.95$ & $\gamma\!=\!0.90$ & $\gamma\!=\!0.80$ & $\gamma\!=\!0.65$ & Blur & Unsharp & VAE RT & \multicolumn{2}{c}{Unmasked edits}\\
+Method (Release PSNR) & 39.1\,dB & 36.3\,dB & 30.2\,dB & 23.8\,dB & 18.3\,dB & 29.9\,dB & 26.0\,dB & 29.1\,dB & Exact (/284) & Hit+extra\\
+\midrule
+\textbf{FaceSeal} (unified, 44.29\,dB) & \textbf{85.92} & \textbf{94.37} & \textbf{91.55} & \textbf{66.90} & \textbf{21.83} & \textbf{12.32} & \textbf{1.76} & \textbf{45.77} & 266 (93.66\%) & 6\\
+WAM (default, 37.64\,dB) & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 & \textbf{272 (95.77\%)} & 11\\
+WAM (Iso-PSNR, 44.06\,dB) & 0.70 & 0.35 & 0.70 & 1.06 & 1.41 & 0.35 & 0.35 & 0.70 & 265 (93.31\%) & 11\\
+OmniGuard (48.49\,dB) & 0.35 & 0.35 & 0.35 & 0.35 & 0.70 & 5.99 & 0.00 & 0.35 & \textbf{272 (95.77\%)} & \textbf{1}\\
+\bottomrule
+\end{tabular}\par}
+\clearpage
+\section{Detection, transfer and regional decisions}\begingroup\footnotesize\renewcommand{\arraystretch}{.82}\setlength{\parskip}{1pt}
+\textbf{Image-level scoring.}
+Across five seeds, recovery adds no image alarms on TEST. Mean F1, BA and AUC are 88.28\%, 97.86\% and 99.27\%. FaceSeal scores each query by $\max_r s_r$; spatial-mask baselines average the top $\lceil 0.01N\rceil$ response values (OmniGuard, GenPTW, ReImage, WAM, MaskWM-D, EditGuard); LIDMark averages 68-landmark displacement; SepMark uses semi-fragile bit disagreement; TruFor and PSCC-Net output native probabilities. For equal-supervision 3-organ readouts (main Table~2), 5-fold identity CV within the 1,505 training IDs across MLP-32/128/512 and ROI-CNN yields BA5 of 68.78\%, 68.44\%, 82.90\%, and 96.77\% for WAM (selecting ROI-CNN; matched-PSNR WAM scales strength from 2.0000 to 0.9331 on 24 calibration IDs for 44.06\,dB PSNR / 0.9875 SSIM) and 89.16\%, 90.52\%, 91.41\%, and 90.49\% for OmniGuard (selecting MLP-512). 
+
+\Needspace{13\baselineskip}
+\stab{st:dual_comparison}{Image detection. Cln and Ben count untouched and benign alarms. Hit counts detected edits.}
+{\footnotesize\centering
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}lrrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{CAL (/112, /784)} & \multicolumn{3}{c}{TEST-288 counts} & \multicolumn{4}{c}{Image-level metrics (\%)} & \multicolumn{2}{c}{Release}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-6}\cmidrule(lr){7-10}\cmidrule(l){11-12}
+Method & Cln & Ben & Hit & Cln & Ben & F1 $\uparrow$ & BA $\uparrow$ & AUC $\uparrow$ & FPR $\downarrow$ & PSNR & SSIM\\
+\midrule
+\textbf{FaceSeal} & 5 & 21 & \textbf{281} & 14 & \textbf{54} & \textbf{88.78} & \textbf{98.00} & \textbf{99.35} & \textbf{2.95} & 44.29 & 0.9913\\
+OmniGuard & 5 & 39 & 264 & 7 & 64 & 85.30 & 94.94 & 98.99 & 3.08 & \textbf{48.49} & \textbf{0.9950}\\
+WAM (default) & 0 & 39 & 270 & 0 & 134 & 78.49 & 94.63 & 98.71 & 5.82 & 37.64 & 0.9556\\
+MaskWM-D & 0 & 39 & 192 & 0 & 90 & 67.84 & 81.85 & 93.92 & 3.91 & 34.50 & 0.9379\\
+GenPTW & 0 & 39 & 107 & 0 & 145 & 39.93 & 65.69 & 83.01 & 6.29 & 33.02 & 0.9233\\
+LIDMark & 0 & 39 & 35 & 13 & 178 & 13.73 & 52.02 & 56.20 & 8.29 & 43.09 & 0.9918\\
+\midrule
+\multicolumn{12}{@{}l}{\textit{Detectors yielding 0\% recall under benign-aware calibration (score saturation or benign sensitivity)}}\\
+EditGuard & 0 & 39 & 0 & 0 & 84 & 0.00 & 48.18 & 41.81 & 3.65 & 41.92 & 0.9853\\
+ReImage & 0 & 0 & 0 & 0 & 0 & 0.00 & 50.00 & 51.36 & 0.00 & 37.93 & 0.9414\\
+SepMark & 0 & 19 & 0 & 0 & 44 & 0.00 & 49.05 & 47.07 & 1.91 & 38.23 & 0.9679\\
+PSCC-Net (passive) & 0 & 0 & 0 & 0 & 0 & 0.00 & 50.00 & 43.73 & 0.00 & -- & --\\
+TruFor (passive) & 0 & 39 & 0 & 1 & 145 & 0.00 & 46.83 & 34.44 & 6.34 & -- & --\\
+\bottomrule
+\end{tabular}\par}
+
+\par\textbf{Regional decisions.} Five-seed means before abstention (\%). TEST and WAN report BA4, Multi scores 748 sets, Recall covers 1,683 targets, WAN Extra counts any off-target flag on 200 edits, and Geometry averages three transforms (96 pairs each).
+{\footnotesize\centering
+\begin{tabular*}{.96\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}\toprule
+Variant & TEST & Multi & Recall & WAN & WAN Extra & Geometry\\\midrule
+Primary &97.39&24.28&56.33&81.28&3.20&74.11\\
+With proposals &96.53&83.82&89.58&71.24&16.10&51.93\\
+With joint scoring &96.54&87.03&92.92&75.55&11.50&60.89\\
+With conditional scoring &96.96&86.42&92.61&77.15&8.80&62.80\\
+\textbf{FaceSeal (filtered)} &97.33&86.07&92.42&78.18&7.50&63.99\\
+With alignment &97.31&86.07&92.42&78.08&7.50&76.16\\\bottomrule
+\end{tabular*}\par}
+\textbf{Paired analysis.} We average seeds within identity, bootstrap identities 20,000 times for pointwise 95\% intervals and apply Holm correction to 11 two-sided exact sign-flip tests by identity. In this exploratory comparison with proposals alone, FaceSeal gains $2.25$ points in Multi $[0.35,4.20]$ (adjusted $p=0.176$) and $2.84$ in recall $[1.02,4.77]$ ($p=0.0254$). WAN exact match rises from 63.00 to 71.90\% and extra alarms fall by 8.60 points $[-12.30,-5.20]$ (both $p<10^{-5}$).
+\par
+\vspace{3pt}
+\noindent\begin{minipage}[t]{.45\textwidth}
+\vspace{0pt}
+\centering
+\includegraphics[width=.88\linewidth]{figures/oref36_dual_score_distribution.pdf}\par\vspace{2pt}
+\scriptsize\raggedright\refstepcounter{figure}\label{fig:st_clean_calibration}
+\textbf{Figure \thefigure.} Untouched vs.\ benign score separation under dual-group calibration; training the primary head with all 1,505 watermarked untouched releases lowers TEST-288 untouched image alarms from 20 to 14/288 (4.86\%).
+\end{minipage}\hfill
+\begin{minipage}[t]{.53\textwidth}
+\vspace{0pt}
+\centering
+\includegraphics[width=.86\linewidth]{figures/oref_dual_case_examples.pdf}\par\vspace{2pt}
+\scriptsize\raggedright\refstepcounter{figure}\label{fig:st_dual_cases}
+\textbf{Figure \thefigure.} Representative decisions from main Table~2 across nose freckles, iris heterochromia (missed by OmniGuard), and an untouched control (the column labeled ``O-Ref'' denotes FaceSeal). Each method evaluates its own marked release.
+\end{minipage}
+
+
+On Controls-432, confidence and CRC checks accept 421/432 untouched and 1,486/3,024 benign queries.
+
+\Needspace{8\baselineskip}
+\stab{st:prosp_controls}{Frozen transfer (10,000 identity bootstrap samples) and negative controls.}
+{\footnotesize\centering
+\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\multicolumn{8}{@{}l}{\textbf{(a) Transfer-214 (214 edits, 214 untouched, 1,498 benign per method)}}\\
+Method (PSNR) & Hits/214 & uFP/214 & bFP/1498 & Prec (\%) & Rec (\%) & F1 (\%) & BA (\%)\\
+\midrule
+\textbf{FaceSeal} (44.52\,dB) & \textbf{210} & 10 & 69 & 72.66 & \textbf{98.13} & \textbf{83.50} & \textbf{96.76}\\
+OmniGuard (48.81\,dB) & 180 & 4 & \textbf{45} & \textbf{78.60} & 84.11 & 81.26 & 90.62\\
+WAM (37.76\,dB) & 201 & \textbf{0} & 108 & 65.05 & 93.93 & 76.86 & 93.81\\
+\midrule
+\multicolumn{8}{@{}l}{Paired F1 $\Delta$: FaceSeal $-$ OmniGuard $=+2.24$\,pp $[-2.58,7.10]$ (comparable); FaceSeal $-$ WAM $=+6.64$\,pp $[2.40,10.77]$.}\\
+\midrule
+\multicolumn{8}{@{}l}{\textbf{(b) Controls-432 (432 untouched + 3,024 benign blind queries, FaceSeal at 44.49\,dB)}}\\
+Level & Untouched & uFPR & Benign & bFPR & Pooled & JPEG70/50 & Other 5 ops\\
+\midrule
+Image & 13/432 & 3.01\% & 136/3024 & 4.50\% & 4.31\% & 40 / 42 & 54/2160 (2.50\%)\\
+3-Organ & 15/432 & 3.47\% & 131/3024 & 4.33\% & 4.22\% & 38 / 40 & 53/2160 (2.45\%)\\
+\bottomrule
+\end{tabular}\par}
+\endgroup\clearpage
+\begingroup\small\setlength{\aboverulesep}{1pt}\setlength{\belowrulesep}{1pt}\renewcommand{\arraystretch}{0.93}\subsection*{S3.1\quad Image alarms and regional decisions}
+Each seed evaluates 284 edits, 288 untouched releases and 2,016 benign queries before abstention. Separate thresholds allow a region flag below the image cutoff or an alarm without a localized region. Recovered counts additional image alarms.
+\begin{center}\small\begin{tabular}{lrrrrr}\toprule
+Seed&Neither&Regions only&Image only&Both&Recovered\\\midrule
+20261119&2236&3&7&342&0\\
+20261120&2217&4&12&355&0\\
+20261121&2234&0&6&348&0\\
+20261122&2238&7&6&337&0\\
+20261123&2235&7&7&339&0\\
+\bottomrule\end{tabular}\end{center}
+
+\textbf{Transfer.} On 214 disjoint identities (1,926 queries/method), frozen thresholds yield 96.76\% BA and 83.50\% F1 versus OmniGuard (90.62/81.26\%) and WAM (93.81/76.86\%). The F1 gain over OmniGuard is inconclusive (95\% CI: $[-2.58,7.10]$ pp); higher recall accounts for the BA gain.
+
+\textbf{Paired WAN edits.} We applied the same prompts to each method's own marked release. Among 155 identities with visually approved outputs for all three carriers, FaceSeal reported exactly the requested region in 127 cases (81.94\%), matched-fidelity WAM in 70 (45.16\%) and OmniGuard in 14 (9.03\%). The generated pixels differ across carriers. These rates condition on joint approval, whereas the main WAN cohort covers 200 approved FaceSeal edits.
+\subsection*{S3.2\quad Paired module comparisons}
+We report five-seed means before abstention on 187 identities with 561 single, 561 dual and 187 triple edits. Multi pools the 748 dual and triple edits. Extra counts the fraction of these queries with any off-target alarm.
+\begin{center}\small\begin{tabular}{lrrrrrr}\toprule
+Method & Single & Dual & Triple & Multi & Recall & Extra (\%)\\\midrule
+$C$ &96.58&29.63&8.24&24.28&56.33&0.99\\
+$C+H$ &95.65&86.02&77.22&83.82&89.58&2.03\\
+FaceSeal &96.01&87.70&81.18&86.07&92.42&1.82\\
+\bottomrule\end{tabular}\end{center}
+
+The complete verifier adds joint and directional scoring, recovery and fifth-percentile filtering (requiring both conditional support and proposal surplus not to fall below their pooled fifth percentiles) to $C+H$. We average seeds within identity before 20,000 bootstrap resamples. Intervals are pointwise. The final column adjusts eleven two-sided identity sign-flip tests together. TEST and WAN exact rates concern edits only. Geometry averages three transformations on 96 identities.
+\begin{center}\small\begin{tabular}{lrrrrrr}\toprule
+Metric & $N$ & $C+H$ & Full & Change (pp) & 95\% CI & Holm $p$\\\midrule
+Single & 561 & 95.65 & 96.01 & $+0.36$ & $[0.07,0.78]$ & 0.5000\\
+Dual & 561 & 86.02 & 87.70 & $+1.68$ & $[-0.07,3.42]$ & 0.4092\\
+Triple & 187 & 77.22 & 81.18 & $+3.96$ & $[-0.11,8.02]$ & 0.4092\\
+Multi & 748 & 83.82 & 86.07 & $+2.25$ & $[0.35,4.20]$ & 0.1756\\
+Recall & 1683 & 89.58 & 92.42 & $+2.84$ & $[1.02,4.77]$ & 0.0254\\
+Multi Extra & 748 & 2.03 & 1.82 & $-0.21$ & $[-0.56,0.08]$ & 0.5000\\
+TEST exact & 284 & 96.27 & 97.32 & $+1.06$ & $[0.21,2.18]$ & 0.5000\\
+TEST Extra & 284 & 2.25 & 1.20 & $-1.06$ & $[-2.18,-0.21]$ & 0.5000\\
+WAN exact & 200 & 63.00 & 71.90 & $+8.90$ & $[5.50,12.60]$ & $<0.001$\\
+WAN Extra & 200 & 16.10 & 7.50 & $-8.60$ & $[-12.30,-5.20]$ & $<0.001$\\
+Geometry BA4 & 576 & 51.93 & 63.99 & $+12.07$ & $[8.65,15.75]$ & $<0.001$\\
+\bottomrule\end{tabular}\end{center}
+
+\textbf{Reading main Table 3 and Sec.~3.3.} Single, dual and triple exact match cover 561, 561 and 187 queries. Multi pools 748 sets, recall covers 1,683 targets and Extra counts any off-target flag among 748 sets. Main Table~3 reports seed 20261119, whereas Sec.~3.3 (Proposal verification) reports five-seed means.
+\subsection*{S3.3\quad When a mouth edit also changes the nose descriptor}
+Two blind queries from the 187-identity cohort share the same primary mouth detection and nasal proposal (seed 20261119). Both clear the nose--mouth cutoff. Only the first loses its nasal proposal because both conditional support and proposal surplus fall below the thresholds in S1.
+\begin{center}\small\begin{tabular}{lrr}\toprule
+Evidence & Mouth only & Nose and mouth\\\midrule
+Nasal residual norm &4.790&14.454\\
+Nasal proposal surplus&1.014&8.336\\
+Joint score $J$&14.261&32.326\\
+Conditional score $D$&$-5.455$&29.962\\
+Combined score $L$&4.403&31.144\\
+Set cutoff&$-0.413$&$-0.413$\\
+Final attribution&Mouth&Nose and mouth\\
+\bottomrule\end{tabular}\end{center}
+\clearpage\endgroup
+\section{Interval comparison, transfer and channel integrity}
+\textbf{Comparator and architecture.}
+On TEST-288 (284 target vs.\ 568 non-target regions), zeroing within-bin deviations raises the pre-classifier target-to-non-target mean residual $L_2$-norm ratio (RRatio) from 3.21--3.40 to 7.04 (Table~\ref{st:comp_ablate}a). With one or two clean calibration alarms allowed per region ($k_{\rm clean}\!\le\!1$ / $\le\!2$), \readout{} improves BA5 over single-sided centers by 1.15 and 1.51\,pp while lowering untouched alarms, whereas single-sided and PCA-coordinate centers retain slightly higher WAN BA4. On 748 multi-region edits (Table~\ref{st:comp_ablate}b), \readout{} improves exact set attribution (Multi) by 22.51 and 23.80\,pp over symmetric and PCA-coordinate centers (both Holm-adjusted $p<10^{-21}$ across 30 paired tests), and achieves similar Multi to single-sided centers (86.07\% vs.\ 85.40\%) with fewer off-target alarms (1.82\% vs.\ 2.67\%). Adding full signed-residual verification over $C+H$ raises multi-edit target recall by $+2.84$\,pp with \readout{} versus $-0.59$\,pp with single-sided centers (difference in gains $+3.43$\,pp $[1.93,5.06]$, Holm-adjusted $p=7.79\times10^{-4}$ across 54 interaction tests), driven primarily by multi-region alarm recovery ($+3.65$\,pp $[2.38,5.06]$) from \readout{}'s more conservative proposal stage rather than higher final recall overall. Keeping FaceSeal set selection and replacing only the primary head with independent regional heads of width 16 or 32 gives mean BA4 of 82.67\% or 85.66\%, respectively, versus 97.33\% jointly.
+
+\Needspace{14\baselineskip}
+\stab{st:comp_ablate}{Five-seed blind comparator ablation (full verifier before abstention, no alignment, trained with all 1,505 watermarked untouched releases). (a) Pre-classifier RRatio and five-seed means on TEST-288 and 200 WAN direct edits ($k_{\rm clean}\!\le\!1$ / $k_{\rm clean}\!\le\!2$, with paired $\Delta$BA5 vs.\ \readout{} under $k_{\rm clean}\!\le\!1$). (b) Five-seed multi-region attribution on 748 dual/triple edits (1,683 targets, $k_{\rm clean}\!\le\!1$), comparing proposal-only ($C+H$) and full verification recall.}
+{\footnotesize\centering
+\setlength{\tabcolsep}{2.0pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\multicolumn{8}{@{}l}{\textbf{(a) Single-edit TEST-288 and WAN direct comparisons ($k_{\rm clean}\!\le\!1$ / $k_{\rm clean}\!\le\!2$)}}\\
+Comparator & RRatio $\uparrow$ & BA5 (\%) & BA4 (\%) & uFP (\%) & bFP (\%) & WAN BA4 (\%) & $\Delta$BA5 ($k_{\rm clean}\!\le\!1$) [95\% CI]\\
+\midrule
+Single-sided center (192-D) & 3.23 & 95.64 / 95.26 & 96.60 / 96.75 & 8.19 / 10.69 & 2.65 / 3.12 & 80.53 / 80.10 & $1.15\,[0.08,2.36]$\\
+Symmetric center (192-D) & 3.40 & 90.31 / 90.71 & 89.53 / 90.83 & 6.60 / 9.79 & 1.30 / 1.79 & 61.44 / 65.09 & $6.49\,[4.37,8.75]$\\
+PCA-coordinate center (60-D) & 3.21 & 96.08 / 95.75 & 96.71 / 96.65 & 6.46 / 7.85 & 2.21 / 2.44 & 79.89 / 80.52 & $0.72\,[-0.47,1.94]$\\
+\textbf{\readout{} (192-D)} & \textbf{7.04} & \textbf{96.80} / \textbf{96.76} & \textbf{97.33} / \textbf{97.50} & \textbf{5.35} / \textbf{6.18} & 2.64 / 2.81 & 78.18 / 78.64 & ---\\
+\bottomrule
+\end{tabular}\par\vspace{3pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\multicolumn{7}{@{}l}{\textbf{(b) Multi-region edits across 187 identities (748 dual/triple sets, 1,683 targets; $k_{\rm clean}\!\le\!1$)}}\\
+Comparator & Multi (\%) $\uparrow$ & Extra (\%) $\downarrow$ & $C+H$ Recall (\%) & Full Recall (\%) $\uparrow$ & $\Delta$Recall (pp) & $\Delta$Multi vs.\ \readout{} [95\% CI]\\
+\midrule
+Single-sided center (192-D) & 85.40 & 2.67 & 93.68 & \textbf{93.08} & $-0.59$ & $+0.67\,[-1.58,2.99]$\\
+Symmetric center (192-D) & 63.56 & \textbf{0.59} & 69.67 & 76.36 & $+6.69$ & $+22.51\,[18.40,26.76]$\\
+PCA-coordinate center (60-D) & 62.27 & 2.51 & 79.28 & 78.35 & $-0.93$ & $+23.80\,[19.73,27.94]$\\
+\textbf{\readout{} (192-D)} & \textbf{86.07} & 1.82 & 89.58 & 92.42 & $+2.84$ & ---\\
+\bottomrule
+\end{tabular}\par}
+
+\textbf{Reading the ablations.}
+For Table~\ref{st:comp_ablate} we aggregate correctness across seeds within each identity and compute pointwise 95\% identity-bootstrap intervals (20,000 resamples for additive metrics and TEST-288 $\Delta$BA5; two-sided exact sign-flip tests by identity with Holm correction within each evaluation family). Differences report \readout{} minus comparator. Each comparator fits and calibrates its own heads and signed-residual densities under identical limits ($\le1/112$ untouched and $\le13/784$ benign alarms per region on CAL-112). The independent-head experiment replaces only the primary head.
+ 
+\textbf{Transfer and channel checks.}
+Table~\ref{st:family} isolates the primary head with correct packets. We refit projections, codebooks and heads excluding each family (400 training, 100 calibration, 200 test identities). We also test full set verification by substituting training-only benign drift for held-out unmasked edit distributions. Enabling set verification lowers supervised exact match on nose accessories from 89.28\% (primary head alone, Table~\ref{st:family}) to 80.00\%, while leaving the other three held-out families unchanged. All 200 WAN edits pass confidence screening. CRC-bearing CAL releases pass checksum verification on 110/112 untouched and 417/784 benign queries.
+
+\Needspace{10\baselineskip}
+\stab{st:family}{Five-seed primary-head leave-edit-family-out generalization across four unseen semantic edit families (19 edit types total, exact-packet attribution). Unsupervised PCA-64 uses zero edit labels to learn the 64-D organ projection.}
+{\footnotesize\centering
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabular}{@{}lcrrrrrr@{}}
+\toprule
+ & & \multicolumn{3}{c}{Supervised projection $P_r$} & \multicolumn{3}{c}{Unsupervised PCA-64 (zero edit labels)}\\
+\cmidrule(lr){3-5}\cmidrule(l){6-8}
+Held-out semantic family & Types ($N$) & Held Exact & Seen Exact & Benign FPR & Held Exact & Seen Exact & Benign FPR\\
+\midrule
+Eyes: iris color & 3 (46) & 100\% & 97.61\% & 2.97\% & 100\% & 96.99\% & 2.60\%\\
+Eyes: eyelid \& gaze & 5 (79) & 98.23\% & 97.76\% & 3.91\% & 100\% & 96.80\% & 2.34\%\\
+Nose: accessories & 5 (69) & 89.28\% & 97.86\% & 4.13\% & 96.23\% & 98.28\% & 2.53\%\\
+Mouth: teeth \& dental & 6 (74) & 98.92\% & 98.82\% & 2.73\% & 97.84\% & 98.40\% & 2.46\%\\
+\bottomrule
+\end{tabular}\par}
+
+\Needspace{9\baselineskip}
+\stab{st:crc16}{(a) CRC-16 gating on 96 balanced edited/untouched pairs under JPEG (4:2:0) at strength 0.20 (44.32\,dB). Logit-only requires $\tfrac{1}{256}\|g\|_1\ge\tau_g$. Logit+CRC16 also checks the decoded checksum.}
+{\footnotesize\centering
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+JPEG (4:2:0) & Pkt err (/192) & BER (\%) & Corrupted rej & Logit-only wrong & Logit+CRC16 wrong & Accepted (/192) & Accepted Acc (\%)\\
+\midrule
+None & 2 & 0.00 & 2/2 & 10 & 10 & 190 (98.96\%) & \textbf{94.74}\\
+70 & 110 & 0.43 & 110/110 & 79 & \textbf{22} & 78 (40.62\%) & \textbf{71.79}\\
+50 & 192 & 3.45 & 192/192 & 97 & \textbf{0} & 0 (0.00\%) & ---\\
+30 & 192 & 13.68 & 192/192 & 62 & \textbf{0} & 0 (0.00\%) & ---\\
+\bottomrule
+\end{tabular}\par}
+
+\textbf{(b) CRC-bearing transfer subset.} We use the 187 identities in main Table~3 with 561 single edits, 187 untouched releases and 1,309 benign transforms. Coverage includes all 2,057 queries. E2E BA4 counts abstentions as errors across the three single-organ groups and pooled benign transforms.\par
+{\footnotesize\centering
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Gate & Benign rejections & Coverage (\%) & E2E BA4 (\%)\\
+\midrule
+Ungated & 0/1309 & 100.00 & 96.22\\
+Logit-only & 6/1309 & 99.71 & 96.10\\
+Logit + CRC-16 & 633/1309 & 67.67 & 81.91\\
+\bottomrule
+\end{tabular}\par}
+{\footnotesize\centering
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Logit + CRC-16 & Bicubic & Bilinear & Nearest & Brightness & Blur & JPEG70 & JPEG50\\
+\midrule
+Rejected (/187) & 55 & 58 & 173 & 15 & 40 & 108 & 184\\
+Rate (\%) & 29.41 & 31.02 & 92.51 & 8.02 & 21.39 & 57.75 & 98.40\\
+\bottomrule
+\end{tabular}\par}
+
+\Needspace{8\baselineskip}
+\stab{st:strength}{Unified FaceSeal carrier strength rate--distortion curve across strengths $\{0.20, 0.35, 0.50\}$ on the 96 balanced pairs (JPEG 4:2:0, frozen zero-retune thresholds, same unified head throughout).}
+{\footnotesize\centering
+\setlength{\tabcolsep}{4.0pt}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+FaceSeal strength & PSNR (dB) & No deg.\ BA4 (\%) & JPEG70 BA4 (\%) & JPEG50 BA4 (\%) & JPEG70 BER (\%) & JPEG50 BER (\%)\\
+\midrule
+0.20 (default) & \textbf{44.32} & \textbf{96.35} & 46.09 & 31.51 & 0.43 & 3.45\\
+0.35 & 39.56 & 92.97 & \textbf{52.34} & 39.06 & \textbf{0.09} & \textbf{0.64}\\
+0.50 & 36.50 & 85.42 & 46.35 & \textbf{41.15} & 0.46 & 0.87\\
+\bottomrule
+\end{tabular}\par}
+\par\begingroup\small\setlength{\abovedisplayskip}{3pt}\setlength{\belowdisplayskip}{3pt}\setlength{\aboverulesep}{1pt}\setlength{\belowrulesep}{1pt}\setlength{\parskip}{1pt}\renewcommand{\arraystretch}{0.89}
+\subsection*{S4.1\quad Packet profiles and abstention}
+The publisher and verifier agree on a protocol before release. FIT-1505, TEST-288, WAN and reference switching use zero padding. The 96-pair degradation set, Transfer-214 (including its 187-identity multi-edit subset), Controls-432 and the checksum re-embedding test use CRC-16. These settings refer to the transmitted packet. The verifier never infers the profile from the last 16 recovered bits.
+
+For both profiles, the optional gate requires the mean absolute logit over 256 bits to reach the cutoff in S1. The CRC profile additionally checks the first 30 bytes against the last two bytes in big-endian order (polynomial \texttt{0x1021}, initial value \texttt{0xFFFF}). Unknown configurations and failed checks result in abstention without fallback. A receiver configured for padding cannot automatically detect a profile mismatch.
+
+\section{Computational cost and optional geometric alignment}
+\textbf{Deployment storage.} Each bias-free projection contains $128\times64$ weights. Each classifier has $192\times32+32+32\times3+3=6,275$ parameters. The three projections and two heads total 37,126 trainable neural parameters. We count the stored arrays at their deployed precision once per seed.
+\par{\centering \small\begin{tabular}{lr}\toprule
+Component & Bytes\\\midrule
+Input PCA and normalization & 13,283,328\\
+Task projections & 196,608\\
+Secondary PCA, normalization and codebook & 41,472\\
+Heads and calibration & 54,896\\
+Density parameters and additional cutoffs & 684,768\\
+Total & 14,261,072\\
+\bottomrule\end{tabular}\par}
+
+The loaded VAE contains 83,653,863 parameters (34,163,592 in the encoder), and Video Seal contains 57,032,957. Their FP32 weights plus task arrays occupy approximately 550.28\,MiB before activations.
+\textbf{Cost.} Both $C+H$ and FaceSeal have 37,126 trainable parameters. Density statistics and thresholds add 0.653 MiB over proposals alone (for a total of 13.600 MiB excluding the frozen backbones). From cached residuals, single-thread NumPy on an i9-12900H takes a median 0.451 ms/image (0.018 ms at batch 64) over ten timed rounds after two warm-ups. This measures set selection including the heads, excluding extraction, alignment, channel checks and I/O.
+\subsection*{S5.1\quad Reference-guided alignment}
+Each query uses four fixed candidates: the input, translation left by four pixels with right-edge replication, rotation by $-4^\circ$ with bicubic interpolation, and bicubic resizing to $244\times244$ followed by six pixels of replicated padding on each side. These magnitudes match the benchmark settings to test whether a single decoded packet can guide alignment without per-query transformation labels or the source portrait; practical deployment would evaluate a coarse discrete grid. One packet decoded from the received query serves all candidates.
+
+Let $d_r^{(k)}=\log(1+\|e_r^{(k)}\|_2)$ and order distances within candidate $k$ from smallest to largest. Using the two smallest distances limits the influence of a single edited region:
+\[
+ D_k=d_{(1)}^{(k)}+d_{(2)}^{(k)},\quad k^*=\arg\min_k D_k,\qquad
+ \text{switch iff } D_{k^*}<0.8D_0\quad\text{and}\quad
+ \sum_r\mathbf{1}[d_r^{(k^*)}<d_r^{(0)}]\ge2 .
+\]
+Otherwise retain the original position. We average BA4 over three geometric transformations, each with 96 edited and 96 control images. The aligned verifier is evaluated separately from the default comparisons.
+\par{\centering \small\begin{tabular}{lrrrrrr}\toprule
+Geometric BA4 (\%) & 20261119 & 20261120 & 20261121 & 20261122 & 20261123 & Mean $\pm$ SD\\\midrule
+Default &63.28&64.76&64.67&62.59&64.67&$63.99\pm1.00$\\
+Aligned &76.04&76.30&76.56&75.61&76.30&$76.16\pm0.36$\\
+\bottomrule\end{tabular}\par}
+
+\subsection*{S5.2\quad End-to-end verification cost}
+Using an RTX 3060 Laptop GPU, PyTorch 2.6.0, CUDA 12.4 and FP32, each method marks the same RGB256 source separately. We repeat verification of the resulting in-memory image 24 times after four warm-ups, synchronizing CUDA for each trial. Timings include preprocessing, transfers, feature extraction, regional readout and applicable checks. We exclude publishing, model loading and disk I/O. Peak allocation includes resident GPU parameters and activations. Reserved memory also includes the PyTorch cache.
+\par{\centering \small\begin{tabular}{lrrrr}\toprule
+Method & Median (ms) & P95 (ms) & Allocated (MiB) & Reserved (MiB)\\\midrule
+WAM, ROI-CNN &59.50&65.22&449.52&562\\
+Matched WAM, ROI-CNN &63.87&78.72&449.52&562\\
+OmniGuard, MLP-512 &541.35&561.69&2842.70&3206\\
+FaceSeal &416.35&425.81&1514.65&1802\\
+FaceSeal, batched alignment &1023.27&1038.08&1530.69&1812\\
+FaceSeal, serial alignment &1533.07&1569.20&1516.90&1812\\
+\bottomrule\end{tabular}\par}
+
+WAM and OmniGuard use GPU localization and CPU readout. OmniGuard internally prepares a 1024-pixel localization input. FaceSeal uses GPU decoding and feature extraction with CPU set verification and CRC checking. Batched alignment adds 607\,ms and 16\,MiB of peak allocation. P95 characterizes repeated trials on one image.\endgroup
+\end{document}
